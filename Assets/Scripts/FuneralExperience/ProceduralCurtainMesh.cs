@@ -20,6 +20,7 @@ public class ProceduralCurtainMesh : MonoBehaviour
 
     private static readonly int OpacityPropId = Shader.PropertyToID("_Opacity");
     private static readonly int WindAmpPropId = Shader.PropertyToID("_WindAmplitude");
+    private static readonly int AmbientWarmthPropId = Shader.PropertyToID("_AmbientWarmth");
     private Mesh _mesh;
     private MaterialPropertyBlock _mpb;
 
@@ -46,6 +47,26 @@ public class ProceduralCurtainMesh : MonoBehaviour
         if (_mpb == null) _mpb = new MaterialPropertyBlock();
         mr.GetPropertyBlock(_mpb);
         _mpb.SetFloat(WindAmpPropId, amplitude);
+        mr.SetPropertyBlock(_mpb);
+    }
+
+    public float GetMaterialDefaultAmbientWarmth()
+    {
+        var mr = GetComponent<MeshRenderer>();
+        if (mr != null && mr.sharedMaterial != null && mr.sharedMaterial.HasProperty(AmbientWarmthPropId))
+        {
+            return mr.sharedMaterial.GetFloat(AmbientWarmthPropId);
+        }
+        return 0.045f;
+    }
+
+    public void SetAmbientWarmth(float warmth)
+    {
+        var mr = GetComponent<MeshRenderer>();
+        if (mr == null) return;
+        if (_mpb == null) _mpb = new MaterialPropertyBlock();
+        mr.GetPropertyBlock(_mpb);
+        _mpb.SetFloat(AmbientWarmthPropId, Mathf.Max(0f, warmth));
         mr.SetPropertyBlock(_mpb);
     }
 

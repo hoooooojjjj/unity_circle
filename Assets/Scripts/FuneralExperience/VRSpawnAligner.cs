@@ -27,6 +27,10 @@ public class VRSpawnAligner : MonoBehaviour
     private static Vector3 _savedRigPos;
     private static Quaternion _savedRigRot;
 
+    private bool _hasInitialAlignedPose;
+    private Vector3 _initialAlignedRigPos;
+    private Quaternion _initialAlignedRigRot;
+
     private OVRCameraRig _rig;
     private float _readyTime;
     private bool _isReloading;
@@ -79,6 +83,9 @@ public class VRSpawnAligner : MonoBehaviour
             p.y = spawnPoint != null ? spawnPoint.position.y : 0f;
             transform.position = p;
             transform.rotation = _savedRigRot;
+            _initialAlignedRigPos = transform.position;
+            _initialAlignedRigRot = transform.rotation;
+            _hasInitialAlignedPose = true;
             Debug.Log("[VRSpawnAligner] 기존 공간 정렬을 유지한 채 처음부터 다시 시작했습니다.");
             yield break;
         }
@@ -102,6 +109,9 @@ public class VRSpawnAligner : MonoBehaviour
         yield return null;
 
         AlignHorizontalOnly(head);
+        _initialAlignedRigPos = transform.position;
+        _initialAlignedRigRot = transform.rotation;
+        _hasInitialAlignedPose = true;
 #endif
     }
 
@@ -166,8 +176,8 @@ public class VRSpawnAligner : MonoBehaviour
         else
         {
             _preserveNextAlignment = true;
-            _savedRigPos = transform.position;
-            _savedRigRot = transform.rotation;
+            _savedRigPos = _hasInitialAlignedPose ? _initialAlignedRigPos : transform.position;
+            _savedRigRot = _hasInitialAlignedPose ? _initialAlignedRigRot : transform.rotation;
             Debug.Log("[VRSpawnAligner] 현재 공간 정렬을 유지하며 처음부터 다시 시작합니다.");
         }
 

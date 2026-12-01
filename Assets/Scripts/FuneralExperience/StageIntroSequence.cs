@@ -17,6 +17,8 @@ public class StageIntroSequence : MonoBehaviour
 {
     public enum IntroState
     {
+        OpeningFloatingLightsIntro,
+        TransitionToCurtainFront,
         WaitingBeforeEntryVoice,
         PlayingEntryWaitVoice,
         WaitingAfterEntryVoice,
@@ -36,6 +38,21 @@ public class StageIntroSequence : MonoBehaviour
         PlayingEndingVideo,
         Finished
     }
+
+    [Header("0. 먼 시점 진입 연출 (0:00–0:38 · 부유하는 빛 → 사람 형상 → 관 점등)")]
+    [Tooltip("체크하면 먼 시점에서 38초 부유 빛/사람 형상 진입 연출 후 천 앞으로 점프샷 전환합니다.")]
+    public bool enableOpeningLightIntro = true;
+    public FloatingLightsIntroController openingLightIntro;
+    [Tooltip("진입 연출 종료 후 점프샷으로 이동할 기존 천 앞 기준점 (SpawnPoint)")]
+    public Transform curtainStandPoint;
+    [Tooltip("진입 직후 문이 열리며 어둠 속 빛이 드러나는 Fade In 시간(초)")]
+    public float introEntryFadeInDuration = 1.2f;
+    [Tooltip("38초 진입 연출 종료 후 천 앞 이동을 위한 암전 시간(초)")]
+    public float transitionFadeOutDuration = 1.0f;
+    [Tooltip("천 앞 이동 중 완전 암전 유지 시간(초)")]
+    public float transitionDarkHoldDuration = 0.4f;
+    [Tooltip("천 앞 도착 후 화면이 밝아지는 시간(초)")]
+    public float transitionFadeInDuration = 1.2f;
 
     [Header("1. 공간 입장 (멘트 1: 잠시 자리에서 대기해주십시오...)")]
     [Tooltip("시작 후 멘트 1이 나오기 전 정지 대기 시간(초)")]
@@ -124,18 +141,25 @@ public class StageIntroSequence : MonoBehaviour
     private bool _curtainOpened;
     private bool _flowerOffered;
     private bool _skipCurrentWait;
+    private bool _skipOpeningIntro;
     private Transform _visitorHead;
     private VRSpawnAligner _spawnAligner;
 
     private void Awake()
     {
-        // 인트로 VideoSurface는 처음부터 첫 장면(정지 프레임)을 보여주기 위해 활성 유지,
-        // 엔딩 EndingVideoSurface만 숨김 상태로 초기화
         if (videoSurfaceRenderer != null)
         {
             _videoMat = videoSurfaceRenderer.material;
-            videoSurfaceRenderer.gameObject.SetActive(true);
-            SetMaterialAlpha(_videoMat, 1f);
+            if (enableOpeningLightIntro)
+            {
+                SetMaterialAlpha(_videoMat, 0f);
+                videoSurfaceRenderer.gameObject.SetActive(false);
+            }
+            else
+            {
+                videoSurfaceRenderer.gameObject.SetActive(true);
+                SetMaterialAlpha(_videoMat, 1f);
+            }
         }
         if (endingVideoSurfaceRenderer != null)
         {
@@ -160,6 +184,15 @@ public class StageIntroSequence : MonoBehaviour
         {
             GameObject cb = GameObject.Find("CurtainBack");
             if (cb != null) curtainBack = cb;
+        }
+        if (openingLightIntro == null)
+        {
+            openingLightIntro = FindFirstObjectByType<FloatingLightsIntroController>();
+        }
+        if (curtainStandPoint == null)
+        {
+            GameObject sp = GameObject.Find("SpawnPoint");
+            if (sp != null) curtainStandPoint = sp.transform;
         }
 
         if (curtainsToRestoreOpacity == null || curtainsToRestoreOpacity.Length == 0)
@@ -200,7 +233,11 @@ public class StageIntroSequence : MonoBehaviour
         // 에디터 테스트 편의: Space로 현재 영상/음성/대기 스킵
         if (kb.spaceKey.wasPressedThisFrame)
         {
-            if (currentState == IntroState.PlayingVideo)
+            if (currentState == IntroState.OpeningFloatingLightsIntro)
+            {
+                _skipOpeningIntro = true;
+            }
+            else if (currentState == IntroState.PlayingVideo)
             {
                 _videoCompleted = true;
             }
@@ -234,6 +271,7 @@ public class StageIntroSequence : MonoBehaviour
         if (kb.jKey.wasPressedThisFrame && currentState < IntroState.FadingOutScreen)
         {
             StopAllCoroutines();
+            if (openingLightIntro != null) openingLightIntro.RestoreSceneLightingImmediately();
             if (videoPlayer != null && videoPlayer.isPlaying) videoPlayer.Stop();
             if (videoSurfaceRenderer != null) videoSurfaceRenderer.gameObject.SetActive(false);
             if (guideAudioSource != null && guideAudioSource.isPlaying) guideAudioSource.Stop();
@@ -247,46 +285,61 @@ public class StageIntroSequence : MonoBehaviour
 
     private IEnumerator RunSequence()
     {
-        // --- 0단계: 시작 즉시 인트로 영상 첫 장면(0프레임)을 정지 상태로 표시 ---
         VideoClip activeClip = videoClip != null ? videoClip : (videoPlayer != null ? videoPlayer.clip : null);
-        if (videoPlayer != null && activeClip != null)
+
+        // --- 0단계 A: 먼 시점 진입 연출 (0:00–0:38 · 부유하는 빛 → 사람 형상 → 관 점등 → 정적 → 천 앞 점프샷) ---
+        if (enableOpeningLightIntro && openingLightIntro != null)
         {
-            videoPlayer.clip = activeClip;
-            videoPlayer.isLooping = false;
+            EnsureScreenFader();
+            openingLightIntro.PrepareDarkStart();
+
             if (videoSurfaceRenderer != null)
             {
-                videoSurfaceRenderer.gameObject.SetActive(true);
-                SetVideoAlpha(1f);
+                SetVideoAlpha(0f);
+                videoSurfaceRenderer.gameObject.SetActive(false);
             }
 
-            videoPlayer.Prepare();
-            float prepTimeout = 0f;
-            while (!videoPlayer.isPrepared && prepTimeout < 3f)
+            if (screenFader != null)
             {
-                prepTimeout += Time.unscaledDeltaTime;
-                yield return null;
+                screenFader.SetAlpha(1f);
+                StartCoroutine(screenFader.FadeIn(introEntryFadeInDuration));
             }
 
-            // 첫 프레임이 RenderTexture(SilhouetteRT)에 확실히 그려지도록 1프레임 디코딩 후 정지(Pause)
-            bool prevMute = videoPlayer.GetDirectAudioMute(0);
-            videoPlayer.SetDirectAudioMute(0, true);
-            videoPlayer.frame = 0;
-            videoPlayer.Play();
-            float frameWait = 0f;
-            while (videoPlayer.frame < 0 && frameWait < 0.35f)
+            currentState = IntroState.OpeningFloatingLightsIntro;
+            _skipOpeningIntro = false;
+            Debug.Log("[StageIntro] ① 먼 시점 진입 연출(0:00–0:38 · 부유하는 빛) 시작");
+            yield return openingLightIntro.PlayIntroRoutine(() => _skipOpeningIntro);
+
+            // 짧은 암전 -> 천 앞 기준점(SpawnPoint) 점프샷 + 인트로 영상 첫 프레임 준비 -> Fade In
+            currentState = IntroState.TransitionToCurtainFront;
+            Debug.Log("[StageIntro] 진입 연출 완료 -> 천 앞 위치로 부드러운 전환");
+
+            if (screenFader != null)
             {
-                frameWait += Time.unscaledDeltaTime;
-                yield return null;
+                yield return screenFader.FadeOut(transitionFadeOutDuration);
             }
-            yield return null;
-            videoPlayer.Pause();
-            videoPlayer.SetDirectAudioMute(0, prevMute);
-            Debug.Log("[StageIntro] 인트로 영상 첫 장면(정지 상태) 표시 완료: " + activeClip.name);
+
+            if (transitionDarkHoldDuration > 0f)
+            {
+                yield return new WaitForSeconds(transitionDarkHoldDuration);
+            }
+
+            if (_spawnAligner != null && curtainStandPoint != null)
+            {
+                _spawnAligner.AlignToTransform(curtainStandPoint, _visitorHead);
+            }
+
+            yield return PrepareIntroVideoFirstFrame(activeClip);
+
+            if (screenFader != null)
+            {
+                yield return screenFader.FadeIn(transitionFadeInDuration);
+            }
         }
-        else if (videoSurfaceRenderer != null)
+        else
         {
-            videoSurfaceRenderer.gameObject.SetActive(true);
-            SetVideoAlpha(0.25f);
+            // 기존 동작: 시작 즉시 인트로 영상 첫 장면(0프레임)을 정지 상태로 표시
+            yield return PrepareIntroVideoFirstFrame(activeClip);
         }
 
         // --- 1단계: 공간 입장 (첫 장면 유지 + n초 정지 대기 -> 멘트 1 재생 -> 종료 후 3초 대기) ---
@@ -403,6 +456,58 @@ public class StageIntroSequence : MonoBehaviour
 
         // --- 6단계: 암전 -> 점프샷(관 & CurtainBack 제거) -> Fade In -> 정면 엔딩 영상 ---
         yield return RunPostOfferingJumpCutSequence();
+    }
+
+    private void EnsureScreenFader()
+    {
+        if (screenFader == null && _visitorHead != null)
+        {
+            screenFader = _visitorHead.GetComponent<VRScreenFader>();
+            if (screenFader == null) screenFader = _visitorHead.gameObject.AddComponent<VRScreenFader>();
+        }
+    }
+
+    private IEnumerator PrepareIntroVideoFirstFrame(VideoClip activeClip)
+    {
+        if (videoPlayer != null && activeClip != null)
+        {
+            videoPlayer.clip = activeClip;
+            videoPlayer.isLooping = false;
+            if (videoSurfaceRenderer != null)
+            {
+                videoSurfaceRenderer.gameObject.SetActive(true);
+                SetVideoAlpha(1f);
+            }
+
+            videoPlayer.Prepare();
+            float prepTimeout = 0f;
+            while (!videoPlayer.isPrepared && prepTimeout < 3f)
+            {
+                prepTimeout += Time.unscaledDeltaTime;
+                yield return null;
+            }
+
+            // 첫 프레임이 RenderTexture(SilhouetteRT)에 확실히 그려지도록 1프레임 디코딩 후 정지(Pause)
+            bool prevMute = videoPlayer.GetDirectAudioMute(0);
+            videoPlayer.SetDirectAudioMute(0, true);
+            videoPlayer.frame = 0;
+            videoPlayer.Play();
+            float frameWait = 0f;
+            while (videoPlayer.frame < 0 && frameWait < 0.35f)
+            {
+                frameWait += Time.unscaledDeltaTime;
+                yield return null;
+            }
+            yield return null;
+            videoPlayer.Pause();
+            videoPlayer.SetDirectAudioMute(0, prevMute);
+            Debug.Log("[StageIntro] 인트로 영상 첫 장면(정지 상태) 표시 완료: " + activeClip.name);
+        }
+        else if (videoSurfaceRenderer != null)
+        {
+            videoSurfaceRenderer.gameObject.SetActive(true);
+            SetVideoAlpha(0.25f);
+        }
     }
 
     private IEnumerator PlayGuideVoice(AudioClip clip, string label)

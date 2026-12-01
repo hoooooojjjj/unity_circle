@@ -2,86 +2,72 @@ using System;
 using UnityEngine;
 
 /// <summary>
-/// 묵직하고 안정적인 VR 커튼 물리 시뮬레이터 (Explicit-Velocity XPBD + Heavy Damping + Smooth Fold Filtering).
-/// - 초기 프레임 응력(0mm) 보장 + 미세 속도 슬립(Sleep)으로 가만히 있을 때 떨림·팔락임이 전혀 없습니다.
-/// - 묵직한 삼베/리넨 무게감(강한 감쇠 + 부드러운 전단/굽힘 비율 + 내부 버텍스 스무딩)으로
-///   종이처럼 각지게 접히지 않고 부드럽고 둥근 천 주름을 형성합니다.
-/// - 상단 커튼링은 늘어나지 않으면서(stretchOnly) 레일 마찰·링 적층(stacking)으로 밀어 둔 자리에 안정적으로 멈춥니다.
-/// - 양손 3D 핀치 잡기 + 손/몸 스침 충돌을 지원합니다.
+/// 하이브리드 실감형 VR 커튼 물리 시뮬레이터 (물리 커튼링 + 호 길이 보존 3D 원통 주름 + 중량 펜듈럼 드레이프).
+/// - 2D 평면 격자 스프링의 '종이 구김/떨림' 문제를 구조적으로 완전히 제거했습니다.
+/// - 상단 커튼봉 위 12개 물리 링이 질량·레일 마찰·링 간 연쇄 충돌/장력으로 미끄러집니다.
+/// - 인접 링 간격이 좁아질수록 남는 천 길이(호 길이)가 정확히 계산되어 깊고 둥근 3D S-커브 원통 주름으로 말립니다.
+/// - 각 주름 기둥은 중량 펜듈럼 관성을 가져, 커튼을 젖힐 때 아랫단이 묵직하게 한 박자 늦게 따라오다 부드럽게 안착합니다.
+/// - 양손 3D 소프트 그랩(놓을 때 자연스러운 중력 스윙 감쇠 포함)과 손·어깨 스침 곡면 변형을 지원합니다.
+/// - 완전 자유 물리 모드: 자동 열림/닫힘 없이 밀어 둔 위치에 레일 마찰로 차분히 멈춥니다.
 /// </summary>
 [RequireComponent(typeof(ProceduralCurtainMesh), typeof(MeshFilter))]
 public class CurtainClothPhysics : MonoBehaviour
 {
-    [Header("물리 안정성 & 무게감 (묵직한 커튼)")]
-    [Range(2, 6)] public int substeps = 4;
-    [Range(2, 6)] public int constraintIterations = 3;
-    [Tooltip("중력 (약간 차분하게 설정해 천이 묵직하게 가라앉도록 함)")]
-    public float gravity = -7.5f;
-    [Tooltip("공기·섬유 내부 감쇠 (높을수록 팔락이지 않고 묵직하게 멈춤)")]
-    [Range(2f, 16f)] public float clothDamping = 9.5f;
-    [Tooltip("이 속도(m/s) 이하의 미세 떨림은 완전히 정지 처리")]
-    public float sleepSpeed = 0.008f;
-    public float maxVertexSpeed = 3.2f;
+    [Header("상단 물리 커튼링 (1D 레일 물리)")]
+    [Range(6, 18)] public int ringCount = 12;
+    [Tooltip("좌측으로 끝까지 모였을 때 남는 최소 가로 폭 비율")]
+    [Range(0.10f, 0.30f)] public float minStackedWidthRatio = 0.15f;
+    [Tooltip("레일 정지 마찰력 (손을 놓았을 때 미끄러지지 않고 차분히 멈추는 힘)")]
+    [Range(0.2f, 6.0f)] public float railStaticFriction = 1.6f;
+    [Tooltip("레일 슬라이드 점성 감쇠 (묵직한 드래그 감각)")]
+    [Range(2f, 18f)] public float railDrag = 8.5f;
 
-    [Header("천 재질 강성 (종이 질감 방지 -> 부드러운 중량 천)")]
-    [Tooltip("세로 신축 유연도 (매우 작아 중력에 늘어지지 않음)")]
-    public float verticalCompliance = 0.00001f;
-    [Tooltip("가로 신축 유연도")]
-    public float horizontalCompliance = 0.00015f;
-    [Tooltip("대각선 전단 유연도 (너무 뻣뻣하면 종이처럼 접히므로 부드럽게 설정)")]
-    public float shearCompliance = 0.0025f;
-    [Tooltip("굽힘 유연도 (부드러운 둥근 주름 유지)")]
-    public float bendCompliance = 0.0018f;
-    [Tooltip("각진 종이 접힘을 방지하는 내부 주름 스무딩 강도")]
-    [Range(0f, 0.35f)] public float foldSmoothStrength = 0.14f;
+    [Header("3D 원통 주름 (호 길이 보존 S-커브)")]
+    [Tooltip("닫혀 있을 때도 유지되는 은은한 기본 수직 주름 깊이 (m)")]
+    [Range(0.005f, 0.05f)] public float basePleatDepth = 0.022f;
+    [Tooltip("완전히 접혔을 때 앞뒤로 말려 들어가는 최대 원통 주름 깊이 (m)")]
+    [Range(0.04f, 0.18f)] public float maxPleatDepth = 0.115f;
+    [Tooltip("주름 기둥의 둥근 원통형 수평 모임 강도")]
+    [Range(0f, 0.45f)] public float pleatRoundness = 0.24f;
 
-    [Header("상단 커튼링 레일 물리")]
-    [Range(0.08f, 0.30f)] public float minStackedWidthRatio = 0.14f;
-    [Tooltip("레일 정지 마찰 (높을수록 놓았을 때 그 자리에 묵직하게 고정)")]
-    [Range(0.2f, 4.0f)] public float railStaticFriction = 1.4f;
-    [Range(0.3f, 0.95f)] public float railSlideDamping = 0.78f;
-    [Tooltip("접힐 때 자연스럽게 생기는 둥근 3D 물결 주름 깊이 (m)")]
-    [Range(0.02f, 0.14f)] public float pleatDepth = 0.065f;
-    [Range(3f, 8f)] public float pleatWaves = 4.5f;
+    [Header("묵직한 천 관성 & 펜듈럼 흔들림")]
+    [Tooltip("상단 링이 이동할 때 아랫단이 뒤처지며 끌려오는 관성 비율")]
+    [Range(0.1f, 1.5f)] public float hemInertiaLag = 0.52f;
+    [Tooltip("펜듈럼 복원 강성 (낮을수록 묵직하고 천천히 흔들림)")]
+    [Range(6f, 40f)] public float pendulumStiffness = 15.0f;
+    [Tooltip("펜듈럼 감쇠 (높을수록 팔락이지 않고 차분히 가라앉음)")]
+    [Range(2f, 12f)] public float pendulumDamping = 5.8f;
 
-    [Header("자연 바람 (기본 0 = 정적·고요함)")]
-    [Range(0f, 0.25f)] public float windStrength = 0.0f;
-    public float windSpeed = 0.5f;
-
-    [Header("핀치 잡기 & 충돌 설정")]
-    public float grabPatchRadius = 0.28f;
-    [Range(0f, 1f)] public float railPullAssist = 0.75f;
+    [Header("3D 손 잡기 & 스침 충돌")]
+    [Tooltip("손으로 잡았을 때 부드럽게 끌려오는 수평 영향 범위 (UV 0~1)")]
+    [Range(0.08f, 0.35f)] public float grabHorizontalSpread = 0.20f;
+    [Tooltip("손으로 잡았을 때 부드럽게 끌려오는 수직 영향 범위 (UV 0~1)")]
+    [Range(0.15f, 0.65f)] public float grabVerticalSpread = 0.42f;
+    [Tooltip("손으로 당길 때 상단 커튼링이 따라오는 스프링 강성")]
+    [Range(10f, 80f)] public float handToRingSpring = 42.0f;
+    [Tooltip("바닥 보호 높이 (m)")]
     public float floorY = 0.015f;
-    public float handColliderRadius = 0.08f;
-    public float bodyColliderRadius = 0.18f;
+    public float handColliderRadius = 0.105f;
+    public float bodyColliderRadius = 0.21f;
 
     public bool SimulationActive { get; private set; }
     public float OpenProgress { get; private set; }
-    public float CurrentRightEdgeX => _initialized ? _pos[_rows * _stride + _cols].x : transform.position.x;
+    public float CurrentRightEdgeX => _initialized ? _ringX[_ringCount - 1] : transform.position.x;
     public float LeftAnchorX => _rodMinX;
     public float InitialRightEdgeX => _rodMaxX;
-
-    private struct DistanceConstraint
-    {
-        public int a;
-        public int b;
-        public float restLength;
-        public float compliance;
-        public bool stretchOnly;
-    }
 
     private struct GrabSlot
     {
         public bool active;
+        public float grabU;
+        public float grabV;
         public Vector3 handPos;
         public Vector3 smoothedHandPos;
-        public int centerVertex;
-        public int centerCol;
-        public int[] vertices;
-        public float[] weights;
-        public Vector3[] offsets;
-        public int count;
-        public float lastRailX;
+        public Vector3 grabOffset;
+        // Released smooth spring-damper state so fabric swings down heavily after letting go
+        public Vector3 currentPull;
+        public Vector3 pullVel;
+        public float lastRingX;
         public float hapticAccum;
     }
 
@@ -92,28 +78,34 @@ public class CurtainClothPhysics : MonoBehaviour
     private int _stride;
     private int _vertCount;
 
-    private Vector3[] _pos;
-    private Vector3[] _prevPos;
-    private Vector3[] _vel;
-    private Vector3[] _smoothScratch;
-    private Vector3[] _localPosBuffer;
-    private Vector3[] _localNormalBuffer;
-    private float[] _invMass;
-    private float[] _pleatSign;
-    private float[] _rodYPerCol;
-    private float[] _prevRailX;
-
-    private DistanceConstraint[] _constraints;
-    private int _constraintCount;
+    private int _ringCount;
+    private float[] _ringX;
+    private float[] _ringVelX;
+    private float[] _ringPrevVelX;
+    private float[] _swayX;
+    private float[] _swayVelX;
+    private float[] _swayZ;
+    private float[] _swayVelZ;
 
     private float _rodMinX;
     private float _rodMaxX;
+    private float _rodY;
     private float _rodZ;
+    private float _curtainHeight;
     private float _restRingSpacing;
     private float _minRingSpacing;
 
-    private bool _initialized;
+    private float[] _colU;
+    private float[] _rowV;
+    private float[] _colTopSag;
+    private float[] _colBottomRipple;
+
+    private Vector3[] _worldPosBuffer;
+    private Vector3[] _localPosBuffer;
+    private Vector3[] _localNormalBuffer;
+
     private GrabSlot[] _grabs;
+    private bool _initialized;
 
     private bool _hasLeftHandCol;
     private Vector3 _leftHandColPos;
@@ -133,14 +125,8 @@ public class CurtainClothPhysics : MonoBehaviour
 
     private void EnsureGrabSlots()
     {
-        if (_grabs != null && _grabs.Length == 3 && _grabs[0].vertices != null) return;
+        if (_grabs != null && _grabs.Length == 3) return;
         _grabs = new GrabSlot[3];
-        for (int i = 0; i < _grabs.Length; i++)
-        {
-            _grabs[i].vertices = new int[96];
-            _grabs[i].weights = new float[96];
-            _grabs[i].offsets = new Vector3[96];
-        }
     }
 
     private void Start()
@@ -171,147 +157,77 @@ public class CurtainClothPhysics : MonoBehaviour
             srcVerts = _mesh.vertices;
         }
 
-        _pos = new Vector3[_vertCount];
-        _prevPos = new Vector3[_vertCount];
-        _vel = new Vector3[_vertCount];
-        _smoothScratch = new Vector3[_vertCount];
+        _worldPosBuffer = new Vector3[_vertCount];
         _localPosBuffer = new Vector3[_vertCount];
         _localNormalBuffer = new Vector3[_vertCount];
-        _invMass = new float[_vertCount];
-        _pleatSign = new float[_stride];
-        _rodYPerCol = new float[_stride];
-        _prevRailX = new float[_stride];
+        _colU = new float[_stride];
+        _rowV = new float[_rows + 1];
+        _colTopSag = new float[_stride];
+        _colBottomRipple = new float[_stride];
 
-        // 1) 초기 월드 좌표를 읽고, 상단 링 행의 초기 높이를 보존해 프레임 0 응력을 0mm로 유지
-        for (int i = 0; i < _vertCount; i++)
-        {
-            Vector3 wp = transform.TransformPoint(srcVerts[i]);
-            _pos[i] = wp;
-            _prevPos[i] = wp;
-            _vel[i] = Vector3.zero;
-            _localPosBuffer[i] = srcVerts[i];
-        }
+        for (int c = 0; c <= _cols; c++) _colU[c] = (float)c / _cols;
+        for (int r = 0; r <= _rows; r++) _rowV[r] = (float)r / _rows;
 
-        int topRowStart = _rows * _stride;
-        _rodMinX = _pos[topRowStart].x;
-        _rodMaxX = _pos[topRowStart + _cols].x;
-        if (_rodMaxX < _rodMinX)
-        {
-            float tmp = _rodMinX;
-            _rodMinX = _rodMaxX;
-            _rodMaxX = tmp;
-        }
+        // Read world-space curtain bounds directly from initial ProceduralCurtainMesh
+        int topLeftIdx = _rows * _stride;
+        int topRightIdx = _rows * _stride + _cols;
+        Vector3 wTL = transform.TransformPoint(srcVerts[topLeftIdx]);
+        Vector3 wTR = transform.TransformPoint(srcVerts[topRightIdx]);
+        Vector3 wBL = transform.TransformPoint(srcVerts[0]);
+
+        _rodMinX = Mathf.Min(wTL.x, wTR.x);
+        _rodMaxX = Mathf.Max(wTL.x, wTR.x);
+        _rodY = 0.5f * (wTL.y + wTR.y);
         _rodZ = transform.position.z;
+        _curtainHeight = Mathf.Max(0.2f, _rodY - wBL.y);
 
-        // 상단 행 Z를 정확히 봉 선(_rodZ)에 정렬한 뒤 rest length를 계산 -> 초기 튐·떨림 완전 제거!
+        // Preserve organic subtle top catenary & bottom hem wave from ProceduralCurtainMesh
         for (int c = 0; c <= _cols; c++)
         {
-            int idx = topRowStart + c;
-            _pos[idx].z = _rodZ;
-            _prevPos[idx].z = _rodZ;
-            _rodYPerCol[c] = _pos[idx].y;
-            _prevRailX[c] = _pos[idx].x;
-
-            float u = (float)c / _cols;
-            _pleatSign[c] = Mathf.Sin(u * pleatWaves * Mathf.PI * 2f);
+            Vector3 wTop = transform.TransformPoint(srcVerts[_rows * _stride + c]);
+            Vector3 wBot = transform.TransformPoint(srcVerts[c]);
+            _colTopSag[c] = Mathf.Clamp(_rodY - wTop.y, 0f, 0.10f);
+            _colBottomRipple[c] = Mathf.Clamp(wBot.y - wBL.y, -0.04f, 0.04f);
         }
+
+        // Initialize physical sliding curtain rings along the top rod
+        _ringCount = Mathf.Clamp(ringCount, 6, 20);
+        _ringX = new float[_ringCount];
+        _ringVelX = new float[_ringCount];
+        _ringPrevVelX = new float[_ringCount];
+        _swayX = new float[_ringCount];
+        _swayVelX = new float[_ringCount];
+        _swayZ = new float[_ringCount];
+        _swayVelZ = new float[_ringCount];
 
         float totalWidth = Mathf.Max(0.1f, _rodMaxX - _rodMinX);
-        _restRingSpacing = totalWidth / _cols;
-        _minRingSpacing = (totalWidth * minStackedWidthRatio) / _cols;
+        _restRingSpacing = totalWidth / (_ringCount - 1);
+        _minRingSpacing = (totalWidth * minStackedWidthRatio) / (_ringCount - 1);
 
-        // 질량 분포: 상단 좌측 끝 고정(0), 상단 링 묵직함(0.35), 아랫단 무게추(0.60) -> 안정적 수직 드레이프
-        for (int r = 0; r <= _rows; r++)
+        for (int k = 0; k < _ringCount; k++)
         {
-            float v = (float)r / _rows; // 0 = bottom, 1 = top
-            for (int c = 0; c <= _cols; c++)
-            {
-                int idx = r * _stride + c;
-                if (r == _rows)
-                {
-                    _invMass[idx] = (c == 0) ? 0f : 0.35f;
-                }
-                else
-                {
-                    _invMass[idx] = Mathf.Lerp(0.60f, 1.0f, v);
-                }
-            }
+            _ringX[k] = _rodMinX + _restRingSpacing * k;
+            _ringVelX[k] = 0f;
+            _ringPrevVelX[k] = 0f;
+            _swayX[k] = 0f;
+            _swayVelX[k] = 0f;
+            _swayZ[k] = 0f;
+            _swayVelZ[k] = 0f;
         }
 
-        BuildConstraints();
+        // Reset grabs
+        for (int g = 0; g < _grabs.Length; g++)
+        {
+            _grabs[g].active = false;
+            _grabs[g].currentPull = Vector3.zero;
+            _grabs[g].pullVel = Vector3.zero;
+        }
+
+        // Evaluate initial world positions cleanly so raycast/grab queries work immediately
+        EvaluateCurtainGeometry(applyToMesh: false);
         _mesh.MarkDynamic();
         OpenProgress = 0f;
         _initialized = true;
-    }
-
-    private void BuildConstraints()
-    {
-        int maxCount = _vertCount * 6;
-        _constraints = new DistanceConstraint[maxCount];
-        _constraintCount = 0;
-
-        // 1. 세로 구조 제약 (중력에 의한 늘어짐 방지)
-        for (int r = 0; r < _rows; r++)
-        {
-            for (int c = 0; c <= _cols; c++)
-            {
-                AddConstraint(r * _stride + c, (r + 1) * _stride + c, verticalCompliance, stretchOnly: false);
-            }
-        }
-
-        // 2. 가로 구조 제약 (상단 레일 링은 stretchOnly=true -> 모일 때 탄성 반발 0)
-        for (int r = 0; r <= _rows; r++)
-        {
-            bool isTopRail = (r == _rows);
-            for (int c = 0; c < _cols; c++)
-            {
-                AddConstraint(r * _stride + c, r * _stride + (c + 1), horizontalCompliance, stretchOnly: isTopRail);
-            }
-        }
-
-        // 3. 대각선 전단 제약 (부드러운 전단 강성 -> 종이 구김 대신 부드러운 사선 드레이프)
-        for (int r = 0; r < _rows; r++)
-        {
-            for (int c = 0; c < _cols; c++)
-            {
-                int bl = r * _stride + c;
-                int br = bl + 1;
-                int tl = (r + 1) * _stride + c;
-                int tr = tl + 1;
-                AddConstraint(bl, tr, shearCompliance, stretchOnly: false);
-                AddConstraint(br, tl, shearCompliance, stretchOnly: false);
-            }
-        }
-
-        // 4. 2-hop 굽힘 제약 (둥글고 묵직한 주름 유지; 상단 행 제외)
-        for (int r = 0; r < _rows; r++)
-        {
-            for (int c = 0; c < _cols - 1; c++)
-            {
-                AddConstraint(r * _stride + c, r * _stride + (c + 2), bendCompliance, stretchOnly: true);
-            }
-        }
-        for (int r = 0; r < _rows - 1; r++)
-        {
-            for (int c = 0; c <= _cols; c++)
-            {
-                AddConstraint(r * _stride + c, (r + 2) * _stride + c, bendCompliance * 0.7f, stretchOnly: false);
-            }
-        }
-    }
-
-    private void AddConstraint(int a, int b, float compliance, bool stretchOnly)
-    {
-        if (_constraintCount >= _constraints.Length) return;
-        float dist = Vector3.Distance(_pos[a], _pos[b]);
-        _constraints[_constraintCount++] = new DistanceConstraint
-        {
-            a = a,
-            b = b,
-            restLength = Mathf.Max(0.005f, dist),
-            compliance = compliance,
-            stretchOnly = stretchOnly
-        };
     }
 
     public void SetSimulationActive(bool active)
@@ -321,6 +237,10 @@ public class CurtainClothPhysics : MonoBehaviour
         if (_pcm != null)
         {
             _pcm.SetShaderWindAmplitude(active ? 0f : 0.012f);
+        }
+        if (active)
+        {
+            EvaluateCurtainGeometry(applyToMesh: true);
         }
     }
 
@@ -356,7 +276,7 @@ public class CurtainClothPhysics : MonoBehaviour
         float bestSqr = float.MaxValue;
         for (int i = 0; i < _vertCount; i++)
         {
-            float d2 = (_pos[i] - worldPos).sqrMagnitude;
+            float d2 = (_worldPosBuffer[i] - worldPos).sqrMagnitude;
             if (d2 < bestSqr)
             {
                 bestSqr = d2;
@@ -376,16 +296,16 @@ public class CurtainClothPhysics : MonoBehaviour
         float bestDistToRay = maxRayDist;
         for (int i = 0; i < _vertCount; i++)
         {
-            Vector3 toPt = _pos[i] - ray.origin;
+            Vector3 toPt = _worldPosBuffer[i] - ray.origin;
             float proj = Vector3.Dot(toPt, ray.direction);
             if (proj <= 0.05f || proj > 8f) continue;
             Vector3 closestOnRay = ray.origin + ray.direction * proj;
-            float dist = Vector3.Distance(_pos[i], closestOnRay);
+            float dist = Vector3.Distance(_worldPosBuffer[i], closestOnRay);
             if (dist < bestDistToRay)
             {
                 bestDistToRay = dist;
                 closestIndex = i;
-                hitPoint = _pos[i];
+                hitPoint = _worldPosBuffer[i];
             }
         }
         return closestIndex >= 0;
@@ -406,43 +326,18 @@ public class CurtainClothPhysics : MonoBehaviour
         if (!_initialized || slotIndex < 0 || slotIndex >= _grabs.Length) return;
         if (centerIdx < 0 || centerIdx >= _vertCount) return;
 
+        int c = centerIdx % _stride;
+        int r = centerIdx / _stride;
+
         ref GrabSlot slot = ref _grabs[slotIndex];
         slot.active = true;
+        slot.grabU = _colU[c];
+        slot.grabV = _rowV[r];
         slot.handPos = worldHandPos;
         slot.smoothedHandPos = worldHandPos;
-        slot.centerVertex = centerIdx;
-        slot.centerCol = centerIdx % _stride;
-        slot.count = 0;
-        slot.lastRailX = _pos[_rows * _stride + slot.centerCol].x;
+        slot.grabOffset = _worldPosBuffer[centerIdx] - worldHandPos;
+        slot.lastRingX = SampleRingX(slot.grabU);
         slot.hapticAccum = 0f;
-
-        Vector3 centerPos = _pos[centerIdx];
-        float sigma = Mathf.Max(0.06f, grabPatchRadius * 0.55f);
-        float invTwoSigmaSq = 1f / (2f * sigma * sigma);
-        float maxRadSq = grabPatchRadius * grabPatchRadius;
-
-        for (int i = 0; i < _vertCount && slot.count < slot.vertices.Length; i++)
-        {
-            if (_invMass[i] <= 0f) continue;
-            float d2 = (_pos[i] - centerPos).sqrMagnitude;
-            if (d2 <= maxRadSq)
-            {
-                float w = Mathf.Exp(-d2 * invTwoSigmaSq);
-                if (w < 0.06f) continue;
-                int k = slot.count++;
-                slot.vertices[k] = i;
-                slot.weights[k] = w;
-                slot.offsets[k] = _pos[i] - worldHandPos;
-            }
-        }
-
-        if (slot.count == 0 && _invMass[centerIdx] > 0f)
-        {
-            slot.vertices[0] = centerIdx;
-            slot.weights[0] = 1f;
-            slot.offsets[0] = _pos[centerIdx] - worldHandPos;
-            slot.count = 1;
-        }
     }
 
     public float UpdateGrab(int slotIndex, Vector3 worldHandPos)
@@ -452,9 +347,9 @@ public class CurtainClothPhysics : MonoBehaviour
         if (!slot.active) return 0f;
 
         slot.handPos = worldHandPos;
-        float currentRailX = _pos[_rows * _stride + slot.centerCol].x;
-        float moved = Mathf.Abs(currentRailX - slot.lastRailX);
-        slot.lastRailX = currentRailX;
+        float curX = SampleRingX(slot.grabU);
+        float moved = Mathf.Abs(curX - slot.lastRingX);
+        slot.lastRingX = curX;
         slot.hapticAccum += moved;
 
         if (slot.hapticAccum >= 0.045f)
@@ -470,7 +365,6 @@ public class CurtainClothPhysics : MonoBehaviour
     {
         if (slotIndex < 0 || slotIndex >= _grabs.Length) return;
         _grabs[slotIndex].active = false;
-        _grabs[slotIndex].count = 0;
     }
 
     public bool IsSlotGrabbing(int slotIndex)
@@ -482,408 +376,349 @@ public class CurtainClothPhysics : MonoBehaviour
     {
         if (!_initialized || !SimulationActive) return;
 
-        float dt = Mathf.Min(Time.deltaTime, 1f / 50f);
+        float dt = Mathf.Min(Time.deltaTime, 1f / 45f);
         if (dt <= 1e-5f) return;
 
         StepSimulation(dt);
-        UpdateMeshAndNormals();
+        EvaluateCurtainGeometry(applyToMesh: true);
         UpdateOpenProgress();
     }
 
     private void StepSimulation(float dt)
     {
-        int steps = Mathf.Max(1, substeps);
-        float subDt = dt / steps;
-        float subDtSq = subDt * subDt;
-        float velDamp = Mathf.Exp(-clothDamping * subDt);
-        float sleepSq = sleepSpeed * sleepSpeed;
-        float maxSpdSq = maxVertexSpeed * maxVertexSpeed;
-        float timeNow = Time.time;
-
-        // Smooth grab targets gently so fast hand micro-jitter never whips the cloth
-        float handFollow = 1f - Mathf.Exp(-28f * dt);
-        for (int g = 0; g < _grabs.Length; g++)
-        {
-            if (_grabs[g].active)
-            {
-                _grabs[g].smoothedHandPos = Vector3.Lerp(_grabs[g].smoothedHandPos, _grabs[g].handPos, handFollow);
-            }
-        }
-
-        for (int s = 0; s < steps; s++)
-        {
-            for (int c = 0; c <= _cols; c++)
-            {
-                _prevRailX[c] = _pos[_rows * _stride + c].x;
-            }
-
-            // 1. Explicit-Velocity XPBD Prediction
-            for (int r = 0; r <= _rows; r++)
-            {
-                float vNorm = (float)r / _rows;
-                float windWeight = (1f - vNorm) * (1f - vNorm * 0.5f);
-
-                for (int c = 0; c <= _cols; c++)
-                {
-                    int i = r * _stride + c;
-                    _prevPos[i] = _pos[i];
-                    if (_invMass[i] <= 0f) continue;
-
-                    Vector3 v = _vel[i];
-                    if (r < _rows)
-                    {
-                        v.y += gravity * subDt;
-                        if (windStrength > 0.0001f)
-                        {
-                            float phase = timeNow * windSpeed + _pos[i].x * 1.8f;
-                            v.z += Mathf.Sin(phase) * windStrength * windWeight * subDt;
-                        }
-                    }
-
-                    v *= velDamp;
-                    float spdSq = v.sqrMagnitude;
-                    if (spdSq > maxSpdSq) v *= (maxVertexSpeed / Mathf.Sqrt(spdSq));
-
-                    _pos[i] += v * subDt;
-                }
-            }
-
-            if (_editorAutoPulling)
-            {
-                ApplyEditorAutoPull(subDt);
-            }
-
-            // 2. Apply soft 3D grab constraints
-            ApplyGrabConstraints(subDt, isFirstPass: true);
-
-            // 3. Solve XPBD constraints + top rail + smooth pleat buckling
-            for (int iter = 0; iter < constraintIterations; iter++)
-            {
-                SolveDistanceConstraints(subDtSq);
-                SolveTopRailAndPleatBuckling(subDt);
-                ApplyGrabConstraints(subDt, isFirstPass: false);
-            }
-
-            // 4. Resolve floor & hand/body collisions
-            ResolveCollisions();
-
-            // 5. Explicit velocity update from projected positions + heavy damping + sleep cutoff (zero jitter!)
-            float invSubDt = 1f / subDt;
-            for (int i = 0; i < _vertCount; i++)
-            {
-                if (_invMass[i] <= 0f)
-                {
-                    _vel[i] = Vector3.zero;
-                    continue;
-                }
-
-                Vector3 newVel = (_pos[i] - _prevPos[i]) * invSubDt;
-                // Damp out constraint-injected high-frequency oscillation
-                newVel *= velDamp;
-
-                float spdSq = newVel.sqrMagnitude;
-                if (spdSq < sleepSq)
-                {
-                    // Micro-jitter sleep: dead-calm heavy fabric when untouched
-                    newVel = Vector3.zero;
-                    _pos[i] = Vector3.Lerp(_prevPos[i], _pos[i], 0.35f);
-                }
-                else if (spdSq > maxSpdSq)
-                {
-                    newVel *= (maxVertexSpeed / Mathf.Sqrt(spdSq));
-                }
-
-                _vel[i] = newVel;
-            }
-        }
-    }
-
-    private void ApplyFoldSmoothing()
-    {
-        // Copy current positions to scratch
-        Array.Copy(_pos, _smoothScratch, _vertCount);
-
-        float alpha = foldSmoothStrength;
-        // Smooth only horizontal/Z curvature on body rows (r = 0.._rows-1, c = 1.._cols-1)
-        // so vertical length stays 100% taut while sharp paper creases melt into silky rounded waves!
-        for (int r = 0; r < _rows; r++)
-        {
-            for (int c = 1; c < _cols; c++)
-            {
-                int idx = r * _stride + c;
-                Vector3 left = _smoothScratch[idx - 1];
-                Vector3 right = _smoothScratch[idx + 1];
-                Vector3 up = _smoothScratch[(r + 1) * _stride + c];
-                Vector3 down = r > 0 ? _smoothScratch[(r - 1) * _stride + c] : _smoothScratch[idx];
-
-                // Weighted neighbor average (primarily smoothing Z & X kinks, preserving Y hang)
-                Vector3 avg = (left + right) * 0.35f + (up + down) * 0.15f;
-                _pos[idx].x = Mathf.Lerp(_smoothScratch[idx].x, avg.x, alpha * 0.45f);
-                _pos[idx].z = Mathf.Lerp(_smoothScratch[idx].z, avg.z, alpha);
-            }
-        }
-    }
-
-    private void ApplyEditorAutoPull(float subDt)
-    {
-        float targetX = _rodMinX + _minRingSpacing * _cols;
-        int rightTop = _rows * _stride + _cols;
-        if (_pos[rightTop].x <= targetX + 0.03f)
-        {
-            _editorAutoPulling = false;
-            return;
-        }
-        float pullStep = 0.85f * subDt;
-        for (int c = Mathf.Max(1, _cols - 6); c <= _cols; c++)
-        {
-            int topIdx = _rows * _stride + c;
-            _pos[topIdx].x -= pullStep;
-            int midIdx = (_rows / 2) * _stride + c;
-            _pos[midIdx].x -= pullStep * 0.7f;
-            _pos[midIdx].z -= pullStep * 0.12f;
-        }
-    }
-
-    private void ApplyGrabConstraints(float subDt, bool isFirstPass)
-    {
-        float blendStrength = isFirstPass ? 0.72f : 0.38f;
-
+        // 1. Update smoothed grab hands & released pull spring-damper
+        float handAlpha = 1f - Mathf.Exp(-24f * dt);
         for (int g = 0; g < _grabs.Length; g++)
         {
             ref GrabSlot slot = ref _grabs[g];
-            if (!slot.active || slot.count == 0) continue;
-
-            Vector3 clampedHand = slot.smoothedHandPos;
-            clampedHand.x = Mathf.Clamp(clampedHand.x, _rodMinX - 0.12f, _rodMaxX + 0.20f);
-            clampedHand.y = Mathf.Clamp(clampedHand.y, floorY + 0.05f, _rodYPerCol[slot.centerCol] + 0.08f);
-            clampedHand.z = Mathf.Clamp(clampedHand.z, _rodZ - 0.55f, _rodZ + 0.55f);
-
-            for (int k = 0; k < slot.count; k++)
+            if (slot.active)
             {
-                int idx = slot.vertices[k];
-                float w = slot.weights[k];
-                Vector3 desired = clampedHand + slot.offsets[k];
-                desired.y = Mathf.Max(floorY + 0.02f, desired.y);
-                _pos[idx] = Vector3.Lerp(_pos[idx], desired, Mathf.Clamp01(w * blendStrength));
-            }
+                slot.smoothedHandPos = Vector3.Lerp(slot.smoothedHandPos, slot.handPos, handAlpha);
+                Vector3 desiredPoint = slot.smoothedHandPos + slot.grabOffset;
+                Vector3 basePoint = EvaluateBasePoint(slot.grabU, slot.grabV);
+                Vector3 targetPull = desiredPoint - basePoint;
 
-            if (isFirstPass && railPullAssist > 0.001f)
-            {
-                int centerTopIdx = _rows * _stride + slot.centerCol;
-                float dx = (clampedHand.x + slot.offsets[0].x) - _pos[centerTopIdx].x;
-                float assist = dx * railPullAssist * Mathf.Clamp01(subDt * 24f);
+                // Clamp pull so fabric never stretches unnaturally far from rod
+                targetPull.x = Mathf.Clamp(targetPull.x, -0.32f, 0.32f);
+                targetPull.y = Mathf.Clamp(targetPull.y, -0.10f, 0.26f);
+                targetPull.z = Mathf.Clamp(targetPull.z, -0.45f, 0.45f);
 
-                int leftStart = Mathf.Max(1, slot.centerCol - 4);
-                int rightEnd = dx < 0f ? _cols : Mathf.Min(_cols, slot.centerCol + 4);
-                for (int col = leftStart; col <= rightEnd; col++)
+                Vector3 prevPull = slot.currentPull;
+                slot.currentPull = Vector3.Lerp(slot.currentPull, targetPull, 1f - Mathf.Exp(-20f * dt));
+                slot.pullVel = (slot.currentPull - prevPull) / dt;
+
+                // Drive physical top rings smoothly via horizontal hand pull
+                float handTargetX = Mathf.Clamp(desiredPoint.x, _rodMinX, _rodMaxX);
+                float anchorRingPos = slot.grabU * (_ringCount - 1);
+                int centerRing = Mathf.Clamp(Mathf.RoundToInt(anchorRingPos), 1, _ringCount - 1);
+                float dx = handTargetX - _ringX[centerRing];
+
+                // When sweeping left, carry grabbed ring & trailing right rings smoothly along the rod
+                int startK = Mathf.Max(1, centerRing - 2);
+                int endK = dx < 0f ? (_ringCount - 1) : Mathf.Min(_ringCount - 1, centerRing + 2);
+                for (int k = startK; k <= endK; k++)
                 {
-                    float falloff;
-                    if (col < slot.centerCol)
+                    float weight;
+                    if (k < centerRing)
                     {
-                        falloff = 1f - (slot.centerCol - col) / 5f;
+                        weight = 1f - (centerRing - k) / 3f;
                     }
                     else if (dx < 0f)
                     {
-                        falloff = Mathf.Lerp(1f, 0.80f, (col - slot.centerCol) / Mathf.Max(1f, _cols - slot.centerCol));
+                        float frac = (k - centerRing) / Mathf.Max(1f, (_ringCount - 1) - centerRing);
+                        weight = Mathf.Lerp(1f, 0.85f, frac);
                     }
                     else
                     {
-                        falloff = 1f - (col - slot.centerCol) / 5f;
+                        weight = 1f - (k - centerRing) / 3f;
                     }
-                    int rIdx = _rows * _stride + col;
-                    _pos[rIdx].x += assist * falloff;
+                    _ringVelX[k] += dx * handToRingSpring * weight * dt;
+                }
+            }
+            else if (slot.currentPull.sqrMagnitude > 1e-7f || slot.pullVel.sqrMagnitude > 1e-7f)
+            {
+                // Critically damped heavy linen return swing after releasing hand
+                Vector3 acc = -slot.currentPull * (pendulumStiffness * 1.15f) - slot.pullVel * (pendulumDamping * 1.25f);
+                slot.pullVel += acc * dt;
+                slot.currentPull += slot.pullVel * dt;
+
+                if (slot.currentPull.sqrMagnitude < 1e-6f && slot.pullVel.sqrMagnitude < 1e-5f)
+                {
+                    slot.currentPull = Vector3.zero;
+                    slot.pullVel = Vector3.zero;
                 }
             }
         }
-    }
 
-    private void SolveDistanceConstraints(float subDtSq)
-    {
-        for (int i = 0; i < _constraintCount; i++)
+        // Editor E-key physical auto-open helper
+        if (_editorAutoPulling)
         {
-            DistanceConstraint c = _constraints[i];
-            float wA = _invMass[c.a];
-            float wB = _invMass[c.b];
-            float wSum = wA + wB;
-            if (wSum <= 0f) continue;
-
-            Vector3 diff = _pos[c.b] - _pos[c.a];
-            float dist = diff.magnitude;
-            if (dist < 1e-5f) continue;
-
-            float error = dist - c.restLength;
-            if (c.stretchOnly && error <= 0f) continue;
-
-            float alpha = c.compliance / subDtSq;
-            float lambda = error / (wSum + alpha);
-            Vector3 corr = (diff / dist) * lambda;
-
-            if (wA > 0f) _pos[c.a] += corr * wA;
-            if (wB > 0f) _pos[c.b] -= corr * wB;
-        }
-    }
-
-    private void SolveTopRailAndPleatBuckling(float subDt)
-    {
-        int topRowStart = _rows * _stride;
-
-        // 1. 좌측 끝 고정 앵커
-        _pos[topRowStart] = new Vector3(_rodMinX, _rodYPerCol[0], _rodZ);
-
-        // 2. 상단 링 1D 레일 구속 + 묵직한 정지 마찰
-        float staticThreshold = railStaticFriction * 0.0018f * (subDt * 280f);
-        for (int c = 1; c <= _cols; c++)
-        {
-            int idx = topRowStart + c;
-            float targetX = Mathf.Clamp(_pos[idx].x, _rodMinX + _minRingSpacing * c, _rodMaxX);
-            float dx = targetX - _prevRailX[c];
-
-            if (Mathf.Abs(dx) < staticThreshold)
+            float targetRightX = _rodMinX + _minRingSpacing * (_ringCount - 1) + 0.05f;
+            if (_ringX[_ringCount - 1] <= targetRightX)
             {
-                targetX = _prevRailX[c];
+                _editorAutoPulling = false;
             }
             else
             {
-                targetX = _prevRailX[c] + dx * railSlideDamping;
+                for (int k = _ringCount - 3; k < _ringCount; k++)
+                {
+                    if (k > 0) _ringVelX[k] -= 5.5f * dt;
+                }
+            }
+        }
+
+        // 2. Step physical 1D curtain rings on top rod (friction + ring stacking + max-span tension)
+        int substeps = 4;
+        float subDt = dt / substeps;
+        float railDamp = Mathf.Exp(-railDrag * subDt);
+        float staticCut = railStaticFriction * subDt;
+
+        for (int s = 0; s < substeps; s++)
+        {
+            _ringX[0] = _rodMinX;
+            _ringVelX[0] = 0f;
+
+            for (int k = 1; k < _ringCount; k++)
+            {
+                _ringPrevVelX[k] = _ringVelX[k];
+                float v = _ringVelX[k] * railDamp;
+
+                // Coulomb static friction brings rings to a crisp, dead-calm halt when untouched
+                if (Mathf.Abs(v) <= staticCut)
+                {
+                    v = 0f;
+                }
+                else
+                {
+                    v -= Mathf.Sign(v) * staticCut * 0.45f;
+                }
+
+                v = Mathf.Clamp(v, -2.8f, 2.8f);
+                _ringVelX[k] = v;
+                _ringX[k] += v * subDt;
             }
 
-            _pos[idx] = new Vector3(targetX, _rodYPerCol[c], _rodZ);
-        }
-
-        // 3. 링 간격 비교차 적층(stacking)
-        for (int c = 1; c <= _cols; c++)
-        {
-            int idx = topRowStart + c;
-            float minX = _pos[topRowStart + c - 1].x + _minRingSpacing;
-            if (_pos[idx].x < minX) _pos[idx].x = minX;
-        }
-        for (int c = _cols - 1; c >= 1; c--)
-        {
-            int idx = topRowStart + c;
-            float maxX = _pos[topRowStart + c + 1].x - _minRingSpacing;
-            if (_pos[idx].x > maxX) _pos[idx].x = maxX;
-            float minX = _rodMinX + _minRingSpacing * c;
-            if (_pos[idx].x < minX) _pos[idx].x = minX;
-        }
-        if (_pos[topRowStart + _cols].x > _rodMaxX) _pos[topRowStart + _cols].x = _rodMaxX;
-
-        // 4. 부드러운 둥근 아코디언 주름 유도 (압축된 구간만 은은하게 ±Z 웨이브)
-        for (int c = 1; c < _cols; c++)
-        {
-            float span = (_pos[topRowStart + c + 1].x - _pos[topRowStart + c - 1].x) * 0.5f;
-            float compression = Mathf.Clamp01(1f - span / Mathf.Max(0.005f, _restRingSpacing));
-            if (compression < 0.08f) continue;
-
-            float targetZOffset = _pleatSign[c] * pleatDepth * compression;
-            _pos[topRowStart + c].z = _rodZ + targetZOffset * 0.22f;
-
-            for (int r = 0; r < _rows; r++)
+            // Enforce ring-to-ring bumper stacking (min spacing) & inextensible cloth span (max spacing)
+            for (int iter = 0; iter < 4; iter++)
             {
-                int idx = r * _stride + c;
-                float vNorm = (float)r / _rows;
-                float bodyWeight = Mathf.Lerp(0.85f, 0.30f, vNorm);
-                float desiredZ = _rodZ + targetZOffset * bodyWeight;
-                _pos[idx].z = Mathf.Lerp(_pos[idx].z, desiredZ, compression * 0.035f);
+                _ringX[0] = _rodMinX;
+                // Forward pass (left -> right)
+                for (int k = 1; k < _ringCount; k++)
+                {
+                    float minX = _ringX[k - 1] + _minRingSpacing;
+                    float maxX = _ringX[k - 1] + _restRingSpacing;
+                    if (_ringX[k] < minX)
+                    {
+                        float push = minX - _ringX[k];
+                        if (k - 1 > 0)
+                        {
+                            _ringX[k - 1] -= push * 0.5f;
+                            _ringX[k] += push * 0.5f;
+                            float avgV = 0.5f * (_ringVelX[k - 1] + _ringVelX[k]);
+                            _ringVelX[k - 1] = avgV;
+                            _ringVelX[k] = avgV;
+                        }
+                        else
+                        {
+                            _ringX[k] = minX;
+                            if (_ringVelX[k] < 0f) _ringVelX[k] = 0f;
+                        }
+                    }
+                    else if (_ringX[k] > maxX)
+                    {
+                        float pull = _ringX[k] - maxX;
+                        if (k - 1 > 0)
+                        {
+                            _ringX[k - 1] += pull * 0.5f;
+                            _ringX[k] -= pull * 0.5f;
+                        }
+                        else
+                        {
+                            _ringX[k] = maxX;
+                        }
+                    }
+                }
+
+                // Backward pass (right -> left) so pushing right rings cascades cleanly into inner rings!
+                _ringX[_ringCount - 1] = Mathf.Clamp(_ringX[_ringCount - 1], _rodMinX + _minRingSpacing * (_ringCount - 1), _rodMaxX);
+                for (int k = _ringCount - 2; k >= 1; k--)
+                {
+                    float maxFromRight = _ringX[k + 1] - _minRingSpacing;
+                    float minFromRight = _ringX[k + 1] - _restRingSpacing;
+                    if (_ringX[k] > maxFromRight) _ringX[k] = maxFromRight;
+                    if (_ringX[k] < minFromRight) _ringX[k] = minFromRight;
+                    float absMin = _rodMinX + _minRingSpacing * k;
+                    if (_ringX[k] < absMin) _ringX[k] = absMin;
+                }
+            }
+
+            // 3. Step heavy vertical pendulum sway for each ring (inertial lag when rings accelerate!)
+            for (int k = 0; k < _ringCount; k++)
+            {
+                float ringAccX = (k > 0) ? (_ringVelX[k] - _ringPrevVelX[k]) / subDt : 0f;
+                // Bottom hem lags opposite to top ring acceleration (authentic heavy curtain drag)
+                float swayAccX = -ringAccX * hemInertiaLag * 0.14f
+                                 - _swayX[k] * pendulumStiffness
+                                 - _swayVelX[k] * pendulumDamping;
+                _swayVelX[k] += swayAccX * subDt;
+                _swayX[k] = Mathf.Clamp(_swayX[k] + _swayVelX[k] * subDt, -0.28f, 0.28f);
+
+                // Subtle Z billow coupling when sliding briskly
+                float speedZImpulse = -Mathf.Abs(_ringVelX[k]) * 0.12f * ((k % 2 == 0) ? 1f : -0.6f);
+                float swayAccZ = speedZImpulse
+                                 - _swayZ[k] * pendulumStiffness
+                                 - _swayVelZ[k] * pendulumDamping;
+                _swayVelZ[k] += swayAccZ * subDt;
+                _swayZ[k] = Mathf.Clamp(_swayZ[k] + _swayVelZ[k] * subDt, -0.26f, 0.26f);
+
+                // Dead-calm sleep cutoff when stationary
+                if (Mathf.Abs(_swayX[k]) < 1e-4f && Mathf.Abs(_swayVelX[k]) < 1e-3f)
+                {
+                    _swayX[k] = 0f;
+                    _swayVelX[k] = 0f;
+                }
+                if (Mathf.Abs(_swayZ[k]) < 1e-4f && Mathf.Abs(_swayVelZ[k]) < 1e-3f)
+                {
+                    _swayZ[k] = 0f;
+                    _swayVelZ[k] = 0f;
+                }
             }
         }
     }
 
-    private void ResolveCollisions()
+    private float SampleRingX(float u)
     {
-        bool leftActive = _hasLeftHandCol && !IsSlotGrabbing(0);
-        bool rightActive = _hasRightHandCol && !IsSlotGrabbing(1);
-        float handRadSq = handColliderRadius * handColliderRadius;
-        float bodyRadSq = bodyColliderRadius * bodyColliderRadius;
-
-        for (int i = 0; i < _vertCount; i++)
-        {
-            if (_invMass[i] <= 0f) continue;
-
-            Vector3 p = _pos[i];
-
-            if (p.y < floorY)
-            {
-                p.y = floorY;
-                _vel[i].y = Mathf.Max(0f, _vel[i].y);
-                _vel[i].x *= 0.7f;
-                _vel[i].z *= 0.7f;
-            }
-
-            if (leftActive)
-            {
-                Vector3 d = p - _leftHandColPos;
-                float d2 = d.sqrMagnitude;
-                if (d2 < handRadSq && d2 > 1e-7f)
-                {
-                    Vector3 pushed = _leftHandColPos + (d / Mathf.Sqrt(d2)) * handColliderRadius;
-                    p = Vector3.Lerp(p, pushed, 0.65f);
-                }
-            }
-
-            if (rightActive)
-            {
-                Vector3 d = p - _rightHandColPos;
-                float d2 = d.sqrMagnitude;
-                if (d2 < handRadSq && d2 > 1e-7f)
-                {
-                    Vector3 pushed = _rightHandColPos + (d / Mathf.Sqrt(d2)) * handColliderRadius;
-                    p = Vector3.Lerp(p, pushed, 0.65f);
-                }
-            }
-
-            if (_hasBodyCol)
-            {
-                float clampedY = Mathf.Clamp(p.y, _bodyBotPos.y, _bodyTopPos.y);
-                Vector3 closestAxis = new Vector3(_bodyTopPos.x, clampedY, _bodyTopPos.z);
-                Vector3 d = p - closestAxis;
-                float d2 = d.sqrMagnitude;
-                if (d2 < bodyRadSq && d2 > 1e-7f)
-                {
-                    Vector3 pushed = closestAxis + (d / Mathf.Sqrt(d2)) * bodyColliderRadius;
-                    p = Vector3.Lerp(p, pushed, 0.65f);
-                }
-            }
-
-            if (float.IsNaN(p.x) || float.IsNaN(p.y) || float.IsNaN(p.z))
-            {
-                p = _prevPos[i];
-                _vel[i] = Vector3.zero;
-            }
-
-            _pos[i] = p;
-        }
+        float s = Mathf.Clamp01(u) * (_ringCount - 1);
+        int k = Mathf.Min(_ringCount - 2, Mathf.FloorToInt(s));
+        float t = s - k;
+        return Mathf.Lerp(_ringX[k], _ringX[k + 1], t);
     }
 
-    private void UpdateMeshAndNormals()
+    private Vector3 EvaluateBasePoint(float u, float v)
     {
+        float s = Mathf.Clamp01(u) * (_ringCount - 1);
+        int k = Mathf.Min(_ringCount - 2, Mathf.FloorToInt(s));
+        float t = s - k;
+
+        float x0 = _ringX[k];
+        float x1 = _ringX[k + 1];
+        float d = Mathf.Max(0.004f, x1 - x0);
+        float L = _restRingSpacing;
+
+        // Exact arc-length conservation: excess fabric length blossoms smoothly into cylindrical ±Z pleats!
+        float excessSq = Mathf.Max(0f, L * L - d * d);
+        float arcAmp = Mathf.Sqrt(excessSq) * 0.44f;
+        float pleatAmp = Mathf.Min(maxPleatDepth, basePleatDepth + arcAmp);
+
+        // Smooth C-infinity S-curve wave across all rings (zero angular paper folds!)
+        float wavePhase = s * Mathf.PI;
+        float cosWave = Mathf.Cos(wavePhase);
+
+        // Subtle cylindrical horizontal rounding so folds look plush & volumetric from every angle
+        float compression = Mathf.Clamp01(1f - d / L);
+        float xRounded = Mathf.Lerp(x0, x1, t) + Mathf.Sin(t * Mathf.PI * 2f) * (d * pleatRoundness * compression);
+
+        // Vertical profile: rings stay neatly near the rod at top (v=1), lush pleats blossom down to the floor (v=0)
+        float downWeight = 1f - v;
+        float pleatVertScale = Mathf.Lerp(1.0f, 0.24f, v * v);
+        float swayCurve = downWeight * downWeight; // Smooth parabolic pendulum hang
+
+        float swayX = Mathf.Lerp(_swayX[k], _swayX[k + 1], t) * swayCurve;
+        float swayZ = Mathf.Lerp(_swayZ[k], _swayZ[k + 1], t) * swayCurve;
+
+        float x = xRounded + swayX;
+        float z = _rodZ + cosWave * pleatAmp * pleatVertScale + swayZ;
+
+        // Subtle hem lift when swaying laterally (pendulum arc conservation)
+        float swayDistSq = swayX * swayX + swayZ * swayZ;
+        float pendulumLift = Mathf.Min(0.08f, swayDistSq / (2f * _curtainHeight));
+        float y = (_rodY - _curtainHeight * downWeight) + pendulumLift;
+
+        return new Vector3(x, y, z);
+    }
+
+    private void EvaluateCurtainGeometry(bool applyToMesh)
+    {
+        bool leftColActive = _hasLeftHandCol && !IsSlotGrabbing(0);
+        bool rightColActive = _hasRightHandCol && !IsSlotGrabbing(1);
+        float invTwoU2 = 1f / (2f * grabHorizontalSpread * grabHorizontalSpread);
+        float invTwoV2 = 1f / (2f * grabVerticalSpread * grabVerticalSpread);
+
         Matrix4x4 worldToLocal = transform.worldToLocalMatrix;
-        for (int i = 0; i < _vertCount; i++)
-        {
-            _localPosBuffer[i] = worldToLocal.MultiplyPoint3x4(_pos[i]);
-        }
 
-        // Visual-only 1-pass Laplacian fold smoothing on interior vertices:
-        // melts any sharp paper-like kinks into silky rounded heavy fabric WITHOUT injecting energy into physics!
-        if (foldSmoothStrength > 0.001f)
+        for (int r = 0; r <= _rows; r++)
         {
-            Array.Copy(_localPosBuffer, _smoothScratch, _vertCount);
-            float alpha = Mathf.Clamp01(foldSmoothStrength * 1.8f);
-            for (int r = 0; r < _rows; r++)
+            float v = _rowV[r];
+            float downWeight = 1f - v;
+            // Top rod row (v=1) stays pinned on the rod; pull smoothly blends in below the rod
+            float rodPinMask = 1f - Mathf.Pow(v, 3.0f);
+
+            for (int c = 0; c <= _cols; c++)
             {
-                for (int c = 1; c < _cols; c++)
+                float u = _colU[c];
+                int idx = r * _stride + c;
+
+                Vector3 p = EvaluateBasePoint(u, v);
+
+                // Preserve subtle organic top catenary sag & woven bottom hem ripple
+                p.y -= _colTopSag[c] * Mathf.Pow(v, 1.4f);
+                p.y += _colBottomRipple[c] * downWeight;
+
+                // Apply silky Gaussian 3D grab pulls (supports simultaneous two-handed grabbing!)
+                for (int g = 0; g < _grabs.Length; g++)
                 {
-                    int idx = r * _stride + c;
-                    Vector3 left = _smoothScratch[idx - 1];
-                    Vector3 right = _smoothScratch[idx + 1];
-                    Vector3 up = _smoothScratch[(r + 1) * _stride + c];
-                    Vector3 down = r > 0 ? _smoothScratch[(r - 1) * _stride + c] : _smoothScratch[idx];
-                    Vector3 avg = (left + right) * 0.35f + (up + down) * 0.15f;
-                    _localPosBuffer[idx].x = Mathf.Lerp(_smoothScratch[idx].x, avg.x, alpha * 0.4f);
-                    _localPosBuffer[idx].z = Mathf.Lerp(_smoothScratch[idx].z, avg.z, alpha);
+                    ref GrabSlot slot = ref _grabs[g];
+                    if (slot.currentPull.sqrMagnitude < 1e-7f) continue;
+
+                    float du = u - slot.grabU;
+                    float dv = v - slot.grabV;
+                    float w = Mathf.Exp(-(du * du * invTwoU2 + dv * dv * invTwoV2)) * rodPinMask;
+                    if (w < 0.002f) continue;
+
+                    p += slot.currentPull * w;
+
+                    // Cloth length conservation: pulling cloth forward/sideways gently lifts the hem directly beneath it!
+                    if (v < slot.grabV)
+                    {
+                        float horizPull = Mathf.Sqrt(slot.currentPull.x * slot.currentPull.x + slot.currentPull.z * slot.currentPull.z);
+                        float belowFactor = Mathf.Exp(-(du * du * invTwoU2)) * (1f - v / Mathf.Max(0.15f, slot.grabV));
+                        p.y += Mathf.Min(0.16f, horizPull * 0.24f) * belowFactor * rodPinMask;
+                    }
+                }
+
+                // Smooth C2 hand & body brush-through collision (no sharp dents!)
+                if (r < _rows)
+                {
+                    if (leftColActive)
+                    {
+                        p = ApplySmoothSpherePush(p, _leftHandColPos, handColliderRadius, rodPinMask);
+                    }
+                    if (rightColActive)
+                    {
+                        p = ApplySmoothSpherePush(p, _rightHandColPos, handColliderRadius, rodPinMask);
+                    }
+                    if (_hasBodyCol)
+                    {
+                        float clampedY = Mathf.Clamp(p.y, _bodyBotPos.y, _bodyTopPos.y);
+                        Vector3 axisPt = new Vector3(_bodyTopPos.x, clampedY, _bodyTopPos.z);
+                        p = ApplySmoothSpherePush(p, axisPt, bodyColliderRadius, rodPinMask);
+                    }
+                }
+
+                // Floor clamp (never clips through black marble floor)
+                if (p.y < floorY) p.y = floorY;
+
+                _worldPosBuffer[idx] = p;
+                if (applyToMesh)
+                {
+                    _localPosBuffer[idx] = worldToLocal.MultiplyPoint3x4(p);
                 }
             }
         }
 
+        if (!applyToMesh) return;
+
+        // Fast zero-GC structured grid smooth normals (silky specular & backlight gradients across every fold!)
         for (int r = 0; r <= _rows; r++)
         {
             int rDown = Mathf.Max(0, r - 1);
@@ -906,10 +741,29 @@ public class CurtainClothPhysics : MonoBehaviour
         _mesh.RecalculateBounds();
     }
 
+    private Vector3 ApplySmoothSpherePush(Vector3 pt, Vector3 center, float radius, float mask)
+    {
+        Vector3 d = pt - center;
+        float distSq = d.sqrMagnitude;
+        float outerR = radius * 1.45f;
+        if (distSq >= outerR * outerR || distSq < 1e-7f) return pt;
+
+        float dist = Mathf.Sqrt(distSq);
+        if (dist < radius)
+        {
+            Vector3 target = center + (d / dist) * radius;
+            return Vector3.Lerp(pt, target, mask);
+        }
+        // Smooth cubic falloff halo around sphere so fabric curves smoothly without harsh creases
+        float t = 1f - (dist - radius) / (outerR - radius);
+        float smoothPush = (t * t * (3f - 2f * t)) * (radius * 0.12f) * mask;
+        return pt + (d / dist) * smoothPush;
+    }
+
     private void UpdateOpenProgress()
     {
         float fullTravel = Mathf.Max(0.05f, (_rodMaxX - _rodMinX) * (1f - minStackedWidthRatio));
-        float currentRightX = _pos[_rows * _stride + _cols].x;
+        float currentRightX = _ringX[_ringCount - 1];
         float movedLeft = _rodMaxX - currentRightX;
         OpenProgress = Mathf.Clamp01(movedLeft / fullTravel);
     }
