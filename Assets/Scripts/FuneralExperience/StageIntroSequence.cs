@@ -54,6 +54,19 @@ public class StageIntroSequence : MonoBehaviour
     [Tooltip("천 앞 도착 후 화면이 밝아지는 시간(초)")]
     public float transitionFadeInDuration = 1.2f;
 
+    [Header("배경음악 전환 (진입 연출 BGM → 본편 BGM)")]
+    [Tooltip("씬의 BackgroundMusic AudioSource (비우면 이름으로 자동 탐색)")]
+    public AudioSource bgmAudioSource;
+    [Tooltip("진입 연출(부유 빛 → 사람 형상 → 관 등장) 동안 재생할 인트로 사운드 (Assets/intro.wav)")]
+    public AudioClip introBgmClip;
+    [Tooltip("관 등장 이후 본편 전체에 재생할 배경음악 (Assets/background_sound.mp3)")]
+    public AudioClip mainBgmClip;
+    [Tooltip("마지막 인사 후 암전 -> 페이드인 시점부터 재생할 엔딩 배경음악 (Assets/ending.mp3)")]
+    public AudioClip endingBgmClip;
+    [Range(0f, 1f)] public float bgmVolume = 0.4f;
+    [Tooltip("인트로 사운드에서 본편 배경음악으로 넘어갈 때 크로스페이드 시간(초)")]
+    public float bgmCrossfadeDuration = 1.8f;
+
     [Header("1. 공간 입장 (멘트 1: 잠시 자리에서 대기해주십시오...)")]
     [Tooltip("시작 후 멘트 1이 나오기 전 정지 대기 시간(초)")]
     public float delayBeforeEntryWaitVoice = 5.0f;
@@ -122,6 +135,9 @@ public class StageIntroSequence : MonoBehaviour
     public Renderer endingVideoSurfaceRenderer;
     public float endingVideoFadeInDuration = 1.2f;
     public bool loopEndingVideo = false;
+    [Tooltip("엔딩 페이드인 시 빛 부유 -> 눈앞 구 형성 -> 손 스침 감싸기(5초) -> 앞으로 멀어짐 인터랙션 활성화")]
+    public bool enableEndingLightInteraction = true;
+    public EndingLightInteractionController endingLightInteraction;
 
     [Header("진행 상태 (읽기 전용 확인용)")]
     public IntroState currentState = IntroState.WaitingBeforeEntryVoice;
@@ -144,9 +160,15 @@ public class StageIntroSequence : MonoBehaviour
     private bool _skipOpeningIntro;
     private Transform _visitorHead;
     private VRSpawnAligner _spawnAligner;
+    private AudioSource _introBgmSource;
+    private bool _switchedToMainBgm;
+    private bool _switchedToEndingBgm;
+    private Coroutine _bgmTransitionCoroutine;
 
     private void Awake()
     {
+        SetupBgmSources();
+
         if (videoSurfaceRenderer != null)
         {
             _videoMat = videoSurfaceRenderer.material;
@@ -188,6 +210,10 @@ public class StageIntroSequence : MonoBehaviour
         if (openingLightIntro == null)
         {
             openingLightIntro = FindFirstObjectByType<FloatingLightsIntroController>();
+        }
+        if (endingLightInteraction == null)
+        {
+            endingLightInteraction = FindFirstObjectByType<EndingLightInteractionController>();
         }
         if (curtainStandPoint == null)
         {
@@ -272,6 +298,7 @@ public class StageIntroSequence : MonoBehaviour
         {
             StopAllCoroutines();
             if (openingLightIntro != null) openingLightIntro.RestoreSceneLightingImmediately();
+            SwitchToMainBgm();
             if (videoPlayer != null && videoPlayer.isPlaying) videoPlayer.Stop();
             if (videoSurfaceRenderer != null) videoSurfaceRenderer.gameObject.SetActive(false);
             if (guideAudioSource != null && guideAudioSource.isPlaying) guideAudioSource.Stop();
@@ -311,6 +338,9 @@ public class StageIntroSequence : MonoBehaviour
             yield return openingLightIntro.PlayIntroRoutine(() => _skipOpeningIntro);
 
             // 짧은 암전 -> 천 앞 기준점(SpawnPoint) 점프샷 + 인트로 영상 첫 프레임 준비 -> Fade In
+            // 관이 나타난 이후 본편 배경음악(background_sound)으로 자연스럽게 크로스페이드 전환
+            SwitchToMainBgm();
+
             currentState = IntroState.TransitionToCurtainFront;
             Debug.Log("[StageIntro] 진입 연출 완료 -> 천 앞 위치로 부드러운 전환");
 
@@ -458,6 +488,166 @@ public class StageIntroSequence : MonoBehaviour
         yield return RunPostOfferingJumpCutSequence();
     }
 
+    private void SetupBgmSources()
+    {
+        if (bgmAudioSource == null)
+        {
+            GameObject bgmGo = GameObject.Find("BackgroundMusic");
+            if (bgmGo != null) bgmAudioSource = bgmGo.GetComponent<AudioSource>();
+        }
+
+        if (bgmAudioSource == null) return;
+
+        if (mainBgmClip == null && bgmAudioSource.clip != null)
+        {
+            mainBgmClip = bgmAudioSource.clip;
+        }
+
+        if (enableOpeningLightIntro && introBgmClip != null)
+        {
+            // 진입 연출 동안은 본편 BGM을 멈추고 인트로 사운드(intro.wav) 재생
+            bgmAudioSource.Stop();
+            bgmAudioSource.playOnAwake = false;
+
+            _introBgmSource = bgmAudioSource.gameObject.AddComponent<AudioSource>();
+            _introBgmSource.clip = introBgmClip;
+            _introBgmSource.loop = true;
+            _introBgmSource.playOnAwake = false;
+            _introBgmSource.spatialBlend = 0f;
+            _introBgmSource.volume = bgmVolume;
+            _introBgmSource.Play();
+            _switchedToMainBgm = false;
+            Debug.Log("[StageIntro] 인트로 BGM 재생 시작: " + introBgmClip.name);
+        }
+        else if (mainBgmClip != null)
+        {
+            bgmAudioSource.clip = mainBgmClip;
+            bgmAudioSource.loop = true;
+            bgmAudioSource.spatialBlend = 0f;
+            bgmAudioSource.volume = bgmVolume;
+            if (!bgmAudioSource.isPlaying) bgmAudioSource.Play();
+            _switchedToMainBgm = true;
+        }
+    }
+
+    private void SwitchToMainBgm()
+    {
+        if (_switchedToMainBgm || bgmAudioSource == null) return;
+        _switchedToMainBgm = true;
+        if (_bgmTransitionCoroutine != null) StopCoroutine(_bgmTransitionCoroutine);
+        _bgmTransitionCoroutine = StartCoroutine(CrossfadeToMainBgmRoutine());
+    }
+
+    private void FadeOutActiveBgm(float duration)
+    {
+        if (_bgmTransitionCoroutine != null) StopCoroutine(_bgmTransitionCoroutine);
+        _bgmTransitionCoroutine = StartCoroutine(FadeOutActiveBgmRoutine(duration));
+    }
+
+    private IEnumerator FadeOutActiveBgmRoutine(float duration)
+    {
+        float dur = Mathf.Max(0.05f, duration);
+        float startMainVol = bgmAudioSource != null ? bgmAudioSource.volume : 0f;
+        float startIntroVol = _introBgmSource != null ? _introBgmSource.volume : 0f;
+        float elapsed = 0f;
+        while (elapsed < dur)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / dur);
+            float eased = t * t * (3f - 2f * t);
+            if (bgmAudioSource != null) bgmAudioSource.volume = Mathf.Lerp(startMainVol, 0f, eased);
+            if (_introBgmSource != null) _introBgmSource.volume = Mathf.Lerp(startIntroVol, 0f, eased);
+            yield return null;
+        }
+        if (bgmAudioSource != null)
+        {
+            bgmAudioSource.volume = 0f;
+            bgmAudioSource.Stop();
+        }
+        if (_introBgmSource != null)
+        {
+            _introBgmSource.Stop();
+            Destroy(_introBgmSource);
+            _introBgmSource = null;
+        }
+    }
+
+    private void SwitchToEndingBgm(float fadeInDuration)
+    {
+        if (_switchedToEndingBgm || bgmAudioSource == null || endingBgmClip == null) return;
+        _switchedToEndingBgm = true;
+        if (_bgmTransitionCoroutine != null) StopCoroutine(_bgmTransitionCoroutine);
+        _bgmTransitionCoroutine = StartCoroutine(FadeInEndingBgmRoutine(fadeInDuration));
+    }
+
+    private IEnumerator FadeInEndingBgmRoutine(float fadeInDuration)
+    {
+        if (_introBgmSource != null)
+        {
+            _introBgmSource.Stop();
+            Destroy(_introBgmSource);
+            _introBgmSource = null;
+        }
+
+        bgmAudioSource.Stop();
+        bgmAudioSource.clip = endingBgmClip;
+        bgmAudioSource.loop = true;
+        bgmAudioSource.spatialBlend = 0f;
+        bgmAudioSource.volume = 0f;
+        bgmAudioSource.Play();
+        Debug.Log("[StageIntro] 엔딩 BGM 재생 시작: " + endingBgmClip.name);
+
+        float dur = Mathf.Max(0.05f, fadeInDuration);
+        float elapsed = 0f;
+        while (elapsed < dur)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / dur);
+            float eased = t * t * (3f - 2f * t);
+            bgmAudioSource.volume = Mathf.Lerp(0f, bgmVolume, eased);
+            yield return null;
+        }
+        bgmAudioSource.volume = bgmVolume;
+    }
+
+    private IEnumerator CrossfadeToMainBgmRoutine()
+    {
+        if (mainBgmClip != null)
+        {
+            bgmAudioSource.clip = mainBgmClip;
+            bgmAudioSource.loop = true;
+            bgmAudioSource.spatialBlend = 0f;
+            bgmAudioSource.volume = 0f;
+            bgmAudioSource.Play();
+            Debug.Log("[StageIntro] 본편 BGM으로 크로스페이드 전환: " + mainBgmClip.name);
+        }
+
+        float dur = Mathf.Max(0.05f, bgmCrossfadeDuration);
+        float startIntroVol = _introBgmSource != null ? _introBgmSource.volume : 0f;
+        float elapsed = 0f;
+        while (elapsed < dur)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / dur);
+            float eased = t * t * (3f - 2f * t);
+
+            if (_introBgmSource != null) _introBgmSource.volume = Mathf.Lerp(startIntroVol, 0f, eased);
+            if (mainBgmClip != null && bgmAudioSource != null) bgmAudioSource.volume = Mathf.Lerp(0f, bgmVolume, eased);
+            yield return null;
+        }
+
+        if (_introBgmSource != null)
+        {
+            _introBgmSource.Stop();
+            Destroy(_introBgmSource);
+            _introBgmSource = null;
+        }
+        if (mainBgmClip != null && bgmAudioSource != null)
+        {
+            bgmAudioSource.volume = bgmVolume;
+        }
+    }
+
     private void EnsureScreenFader()
     {
         if (screenFader == null && _visitorHead != null)
@@ -546,6 +736,12 @@ public class StageIntroSequence : MonoBehaviour
         currentState = IntroState.FadingOutScreen;
         Debug.Log("[StageIntro] 화면 Fade Out 시작");
 
+        // 엔딩 BGM이 지정되어 있으면 암전과 함께 기존 본편 BGM을 부드럽게 페이드아웃
+        if (endingBgmClip != null)
+        {
+            FadeOutActiveBgm(screenFadeOutDuration);
+        }
+
         if (screenFader == null && _visitorHead != null)
         {
             screenFader = _visitorHead.GetComponent<VRScreenFader>();
@@ -611,6 +807,16 @@ public class StageIntroSequence : MonoBehaviour
 
         currentState = IntroState.FadingInAfterJumpCut;
         Debug.Log("[StageIntro] 점프샷 완료 -> 화면 Fade In 시작");
+
+        // 암전 후 다시 페이드인되는 시점부터 엔딩 BGM(ending.mp3) 재생 시작
+        SwitchToEndingBgm(postOfferingFadeInDuration);
+
+        // 기존 EndingVideoSurface 영상과 병렬로 엔딩 빛 인터랙션 시작
+        if (enableEndingLightInteraction && endingLightInteraction != null)
+        {
+            endingLightInteraction.BeginEndingInteraction();
+        }
+
         if (screenFader != null)
         {
             yield return screenFader.FadeIn(postOfferingFadeInDuration);

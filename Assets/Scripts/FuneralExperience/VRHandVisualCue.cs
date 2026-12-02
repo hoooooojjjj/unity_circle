@@ -9,6 +9,8 @@ using UnityEngine.XR;
 public class VRHandVisualCue : MonoBehaviour
 {
     public bool isLeftHand;
+    [Tooltip("3D 손 모델을 사용할 때는 손끝 구체 표시를 끕니다.")]
+    public bool showTipSphere = false;
     public Color idleColor = new Color(0.85f, 0.85f, 0.85f, 0.55f);
     public Color grabColor = new Color(1.0f, 0.82f, 0.35f, 0.95f);
 
@@ -18,6 +20,8 @@ public class VRHandVisualCue : MonoBehaviour
 
     private void Awake()
     {
+        if (!showTipSphere) return;
+
         // 컨트롤러 앵커에 항상 보이는 작은 손끝 포인트 구체 생성
         GameObject tip = GameObject.CreatePrimitive(PrimitiveType.Sphere);
         tip.name = isLeftHand ? "LeftHandTipVisual" : "RightHandTipVisual";

@@ -15,19 +15,19 @@ using UnityEngine;
 public class FloatingLightsIntroController : MonoBehaviour
 {
     [Header("타임라인 설정 (초)")]
-    [Tooltip("초반 360도 부유하는 빛 감상 구간 종료 (0 ~ 20초)")]
-    public float floatPhaseEnd = 20.0f;
-    [Tooltip("360도 주변 빛·리본이 정면으로 천천히 모여들기 시작하는 시점")]
-    public float surroundGatherStart = 20.0f;
-    [Tooltip("모여든 빛들이 사람의 형상을 서서히 형성하는 구간 (23.5 ~ 31.0초)")]
-    public float figureFormStart = 23.5f;
+    [Tooltip("초반 360도 부유하는 빛 감상 구간 종료 (0 ~ 10초)")]
+    public float floatPhaseEnd = 10.0f;
+    [Tooltip("360도 주변 빛·리본이 정면으로 아주 천천히 모여들기 시작하는 시점")]
+    public float surroundGatherStart = 10.0f;
+    [Tooltip("모여든 빛들이 사람의 형상을 서서히 형성하는 구간 (16.0 ~ 31.0초, 15초간)")]
+    public float figureFormStart = 16.0f;
     public float figureFormEnd = 31.0f;
-    [Tooltip("완성된 사람 형상이 잠시 머문 뒤 스스륵 사라지기 시작하는 시점 (33.0 ~ 37.5초)")]
-    public float figureFlowStart = 33.0f;
-    public float surroundGatherEnd = 37.5f;
-    [Tooltip("사람 형상과 빛이 모두 사라진 직후 관 부근 조명이 켜지는 구간 (37.5 ~ 39.5초)")]
-    public float lightsRampStart = 37.5f;
-    public float lightsRampEnd = 39.5f;
+    [Tooltip("완성된 사람 형상이 4초간 머문 뒤 스스륵 사라지는 구간 (35.0 ~ 42.0초)")]
+    public float figureFlowStart = 35.0f;
+    public float surroundGatherEnd = 42.0f;
+    [Tooltip("사람 형상과 빛이 모두 사라진 직후 관 부근 조명이 켜지는 구간 (42.0 ~ 45.0초: 핀조명/빛줄기 먼저 -> 관·천막 서서히 드러남)")]
+    public float lightsRampStart = 42.0f;
+    public float lightsRampEnd = 45.0f;
     [Tooltip("조명이 켜진 뒤 관과 흰 천만 보이는 정적 시간 (3.5초)")]
     public float postFadeHoldDuration = 3.5f;
 
@@ -361,7 +361,14 @@ public class FloatingLightsIntroController : MonoBehaviour
     private void SetSceneLightingFactor(float factor)
     {
         float f = Mathf.Clamp01(factor);
-        float smooth = f * f * (3f - 2f * f);
+
+        // 1단계: 천장 핀 전구 -> 내려오는 빛줄기(VolumetricBeam)가 먼저 스스륵 켜짐
+        float pinSmooth = SmoothStep01(0.00f, 0.42f, f);
+        float beamSmooth = SmoothStep01(0.06f, 0.68f, f);
+
+        // 2단계: 천장 조명이 먼저 켜진 뒤, 그 빛을 받아 관과 흰 천막이 지수 커브로 서서히 드러남
+        float stageLinear = SmoothStep01(0.35f, 1.00f, f);
+        float stageSmooth = stageLinear * stageLinear;
 
         if (sceneLightsToRamp != null && _origLightIntensities != null)
         {
@@ -369,7 +376,7 @@ public class FloatingLightsIntroController : MonoBehaviour
             {
                 if (sceneLightsToRamp[i] != null)
                 {
-                    sceneLightsToRamp[i].intensity = _origLightIntensities[i] * smooth;
+                    sceneLightsToRamp[i].intensity = _origLightIntensities[i] * stageSmooth;
                 }
             }
         }
@@ -378,30 +385,30 @@ public class FloatingLightsIntroController : MonoBehaviour
         {
             if (_beamMpb == null) _beamMpb = new MaterialPropertyBlock();
             volumetricBeamRenderer.GetPropertyBlock(_beamMpb);
-            _beamMpb.SetFloat(IntensityPropId, _origBeamIntensity * smooth);
+            _beamMpb.SetFloat(IntensityPropId, _origBeamIntensity * beamSmooth);
             volumetricBeamRenderer.SetPropertyBlock(_beamMpb);
-            volumetricBeamRenderer.enabled = smooth > 0.002f;
+            volumetricBeamRenderer.enabled = beamSmooth > 0.002f;
         }
 
         if (pinLightEmitterRenderer != null)
         {
             if (_pinMpb == null) _pinMpb = new MaterialPropertyBlock();
             pinLightEmitterRenderer.GetPropertyBlock(_pinMpb);
-            Color c = _origPinEmitterColor * smooth;
+            Color c = _origPinEmitterColor * pinSmooth;
             c.a = 1f;
             _pinMpb.SetColor(BaseColorPropId, c);
             _pinMpb.SetColor(ColorPropId, c);
             pinLightEmitterRenderer.SetPropertyBlock(_pinMpb);
-            pinLightEmitterRenderer.enabled = smooth > 0.005f;
+            pinLightEmitterRenderer.enabled = pinSmooth > 0.005f;
         }
 
         if (coffinDustMotes != null)
         {
             var em = coffinDustMotes.emission;
-            em.rateOverTime = _origDustRate * smooth;
-            if (smooth <= 0.001f && coffinDustMotes.isPlaying)
+            em.rateOverTime = _origDustRate * stageSmooth;
+            if (stageSmooth <= 0.001f && coffinDustMotes.isPlaying)
                 coffinDustMotes.Stop(true, ParticleSystemStopBehavior.StopEmitting);
-            else if (smooth > 0.05f && !coffinDustMotes.isPlaying)
+            else if (stageSmooth > 0.05f && !coffinDustMotes.isPlaying)
                 coffinDustMotes.Play(true);
         }
 
@@ -411,7 +418,7 @@ public class FloatingLightsIntroController : MonoBehaviour
             {
                 if (curtainsToDim[i] != null)
                 {
-                    curtainsToDim[i].SetAmbientWarmth(_origCurtainWarmths[i] * smooth);
+                    curtainsToDim[i].SetAmbientWarmth(_origCurtainWarmths[i] * stageSmooth);
                 }
             }
         }
@@ -640,10 +647,10 @@ public class FloatingLightsIntroController : MonoBehaviour
                       : pearlWhiteColor;
 
             float distFromTarget = Vector3.Distance(p, figureCenter);
-            // 더 느리고 유려한 시선 집중 응집 (약 8.5~10.5초)
+            // 2배 더 느리고 유려한 시선 집중 응집 (약 16~22초)
             float delayNorm = Mathf.Clamp01(distFromTarget / 13.0f);
-            float gatherDelay = delayNorm * 2.8f + RangeF(0f, 1.4f);
-            float gatherDur = RangeF(6.2f, 8.0f);
+            float gatherDelay = delayNorm * 5.6f + RangeF(0f, 2.6f);
+            float gatherDur = RangeF(12.0f, 15.5f);
 
             // 카메라 뒤쪽 입자는 좌/우 외곽으로 돌아 전방 시야를 스치며 모이도록 부호 결정
             float swirlSign = Mathf.Abs(p.x) > 0.15f ? Mathf.Sign(p.x) : (NextF() < 0.5f ? -1f : 1f);
@@ -711,7 +718,7 @@ public class FloatingLightsIntroController : MonoBehaviour
                 bobAmp = RangeF(0.15f, 0.38f),
                 size = size,
                 appearTime = appear,
-                gatherDelay = RangeF(0.2f, 3.0f),
+                gatherDelay = RangeF(0.4f, 5.8f),
                 isFigureSeed = isSeed,
                 seedIndex = i,
                 color = col
@@ -922,8 +929,8 @@ public class FloatingLightsIntroController : MonoBehaviour
                 ctrl1 = c1,
                 ctrl2 = c2,
                 width = RangeF(0.060f, 0.145f),
-                startDelay = RangeF(0.0f, 2.6f),
-                duration = RangeF(7.2f, 9.2f),
+                startDelay = RangeF(0.0f, 5.2f),
+                duration = RangeF(14.0f, 18.0f),
                 waveFreq = RangeF(2.0f, 3.6f),
                 waveAmp = RangeF(0.12f, 0.26f),
                 phase = RangeF(0f, Mathf.PI * 2f),
@@ -1019,12 +1026,10 @@ public class FloatingLightsIntroController : MonoBehaviour
         float lightRamp = Mathf.InverseLerp(lightsRampStart, lightsRampEnd, t);
         SetSceneLightingFactor(lightRamp);
 
-        // 뒤쪽 커튼/관이 미리 비치지 않도록 아우라 포인트광은 빛이 사라진 후 점등 순간에만 미세하게 보조
+        // 천장 핀 조명이 먼저 켜지고 관이 드러나도록 내부 보조 포인트광은 0으로 유지
         if (_coffinArrivalLight != null)
         {
-            float rise = SmoothStep01(lightsRampStart, lightsRampEnd, t);
-            float fall = 1f - SmoothStep01(lightsRampEnd, lightsRampEnd + 1.5f, t);
-            _coffinArrivalLight.intensity = 1.8f * rise * fall;
+            _coffinArrivalLight.intensity = 0f;
         }
 
         // 커튼 윤곽이 미리 비치지 않도록 FigureAuraLight는 0으로 유지
@@ -1159,8 +1164,8 @@ public class FloatingLightsIntroController : MonoBehaviour
             }
             else if (t > surroundGatherStart + d.gatherDelay)
             {
-                // 360도 대표 빛들도 20초 이후 좌우 외곽을 돌아 정면 사람 형상으로 천천히 모여 흡수됨
-                float u = Mathf.Clamp01((t - (surroundGatherStart + d.gatherDelay)) / 7.4f);
+                // 360도 대표 빛들도 10초 이후 좌우 외곽을 돌아 정면 사람 형상으로 2배 더 천천히 모여 흡수됨
+                float u = Mathf.Clamp01((t - (surroundGatherStart + d.gatherDelay)) / 14.5f);
                 float eased = u * u * (3f - 2f * u);
                 float sideSign = Mathf.Abs(floatPos.x) > 0.1f ? Mathf.Sign(floatPos.x) : (i % 2 == 0 ? 1f : -1f);
                 float sideArc = floatPos.z < viewerStartZ + 0.5f ? 2.2f : 0.75f;
